@@ -1,5 +1,5 @@
 # AI Ұстаз
-Автор: Бахыт Нуршат. Бэкенд — Python 3.9+ (`server.py`), база — Postgres (или SQLite для разработки), фронтенд — один файл `static/index.html`.
+Автор: Тұрсынқұл Аружан. Бэкенд — Python 3.9+ (`server.py`), база — Postgres (или SQLite для разработки), фронтенд — один файл `static/index.html`.
 
 ## Запуск локально
     pip install -r requirements.txt
