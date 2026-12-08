@@ -1,14 +1,21 @@
-"""AI Ұстаз backend. Python stdlib only (sqlite3, http.server). Run: python3 server.py"""
+"""AI Ұстаз backend. Run: python3 server.py"""
 import json, os, sqlite3, secrets, hashlib, time, re, math, io, traceback, sys, urllib.request, urllib.error, urllib.parse
 from collections import Counter
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from http.cookies import SimpleCookie
+from google import genai
+from google.genai import errors, types
 BASE = os.path.dirname(os.path.abspath(__file__))
 DB = os.environ.get("DB_PATH", os.path.join(BASE, "data", "app.db"))
-KEY = os.environ.get("ANTHROPIC_API_KEY", "")
-MODEL = os.environ.get("AI_MODEL", "claude-sonnet-5-5")            # диагностика, планы, материалы учителя
-MODEL_FAST = os.environ.get("AI_MODEL_FAST", "claude-haiku-5-5")   # чат: быстрее и дешевле
-API_BASE = os.environ.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com")
+KEY = os.environ.get("GEMINI_API_KEY", "")
+MODEL = os.environ.get("AI_MODEL", "gemini-3.5-flash-lite")
+MODEL_FAST = os.environ.get("AI_MODEL_FAST", MODEL)
+FALLBACK_MODEL = os.environ.get("AI_FALLBACK_MODEL", "gemini-3.6-flash")
+API_BASE = os.environ.get("GEMINI_API_BASE_URL")
+GEMINI = genai.Client(
+    api_key=KEY,
+    http_options=types.HttpOptions(base_url=API_BASE) if API_BASE else None,
+) if KEY else None
 CUR = json.load(open(os.path.join(BASE, "data", "curriculum.json"), encoding="utf-8"))
 # --- База данных -----------------------------------------------------------
 # Если задана переменная DATABASE_URL (строка подключения Postgres, например от Neon),
@@ -54,33 +61,78 @@ def hp(p, s): return hashlib.pbkdf2_hmac("sha256", p.encode(), bytes.fromhex(s),
 HITS = {}
 def limited(uid, n=20, per=60):
     t = time.time(); h = [x for x in HITS.get(uid, []) if t - x < per]; h.append(t); HITS[uid] = h; return len(h) > n
-def _req(system, messages, max_tokens, model, stream):
-    if not KEY: raise RuntimeError("NO_KEY")
-    body = {"model": model or MODEL, "max_tokens": max_tokens, "system": system, "messages": messages}
-    if stream: body["stream"] = True
-    return urllib.request.Request(API_BASE + "/v1/messages", method="POST", data=json.dumps(body).encode(),
-        headers={"content-type": "application/json", "x-api-key": KEY, "anthropic-version": "2023-06-01"})
+def _contents(messages):
+    return [
+        types.Content(
+            role="model" if message["role"] == "assistant" else "user",
+            parts=[types.Part.from_text(text=message["content"])],
+        )
+        for message in messages
+    ]
+
+def _model_candidates(model):
+    primary = model or MODEL
+    return list(dict.fromkeys((primary, FALLBACK_MODEL)))
+
+def _api_error(error):
+    code = getattr(error, "code", None)
+    message = getattr(error, "message", None) or str(error)
+    return "Gemini API error%s: %s" % ((" %s" % code) if code else "", message)
+
+def _can_fallback(error):
+    if isinstance(error, errors.APIError):
+        code = getattr(error, "code", 0) or 0
+        return code in (404, 408, 429) or code >= 500
+    return isinstance(error, (urllib.error.URLError, TimeoutError, ConnectionError))
+
 def ai(system, messages, max_tokens=1500, model=None):
-    req = _req(system, messages, max_tokens, model, False)
-    try:
-        with urllib.request.urlopen(req, timeout=90) as r:
-            return "".join(b.get("text", "") for b in json.load(r)["content"])
-    except urllib.error.HTTPError as e: raise RuntimeError("AI_ERROR: %s %s" % (e.code, e.read()[:200].decode("utf-8", "ignore")))
-    except urllib.error.URLError as e: raise RuntimeError("AI_ERROR: %s" % e)
+    if not KEY: raise RuntimeError("NO_KEY")
+    config = types.GenerateContentConfig(system_instruction=system, max_output_tokens=max_tokens)
+    last_error = None
+    candidates = _model_candidates(model)
+    for index, candidate in enumerate(candidates):
+        try:
+            response = GEMINI.models.generate_content(
+                model=candidate, contents=_contents(messages), config=config
+            )
+            if not response.text:
+                raise RuntimeError("AI_ERROR: Gemini returned no text")
+            return response.text
+        except errors.APIError as error:
+            last_error = error
+            if index + 1 >= len(candidates) or not _can_fallback(error): break
+            print("Gemini model %s failed (%s); retrying with %s" % (candidate, error.code, candidates[index + 1]), file=sys.stderr)
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+            last_error = error
+            if index + 1 >= len(candidates): break
+            print("Gemini model %s transport failed; retrying with %s" % (candidate, candidates[index + 1]), file=sys.stderr)
+    raise RuntimeError("AI_ERROR: %s" % _api_error(last_error))
+
 def ai_stream(system, messages, max_tokens=1200, model=None):
     """Генератор кусочков текста: ответ появляется на экране по мере написания."""
-    req = _req(system, messages, max_tokens, model, True)
-    try:
-        with urllib.request.urlopen(req, timeout=90) as r:
-            for raw in r:
-                line = raw.decode("utf-8", "ignore").strip()
-                if not line.startswith("data:"): continue
-                try: o = json.loads(line[5:])
-                except ValueError: continue
-                if o.get("type") == "content_block_delta" and o.get("delta", {}).get("type") == "text_delta": yield o["delta"]["text"]
-                elif o.get("type") == "error": raise RuntimeError("AI_ERROR: %s" % o.get("error", {}).get("message", "stream"))
-    except urllib.error.HTTPError as e: raise RuntimeError("AI_ERROR: %s %s" % (e.code, e.read()[:200].decode("utf-8", "ignore")))
-    except urllib.error.URLError as e: raise RuntimeError("AI_ERROR: %s" % e)
+    if not KEY: raise RuntimeError("NO_KEY")
+    config = types.GenerateContentConfig(system_instruction=system, max_output_tokens=max_tokens)
+    last_error = None
+    candidates = _model_candidates(model)
+    for index, candidate in enumerate(candidates):
+        emitted = False
+        try:
+            for response in GEMINI.models.generate_content_stream(
+                model=candidate, contents=_contents(messages), config=config
+            ):
+                if response.text:
+                    emitted = True
+                    yield response.text
+            return
+        except errors.APIError as error:
+            last_error = error
+            if emitted or index + 1 >= len(candidates) or not _can_fallback(error): break
+            print("Gemini stream model %s failed (%s); retrying with %s" % (candidate, error.code, candidates[index + 1]), file=sys.stderr)
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+            last_error = error
+            if emitted or index + 1 >= len(candidates): break
+            print("Gemini stream model %s transport failed; retrying with %s" % (candidate, candidates[index + 1]), file=sys.stderr)
+    raise RuntimeError("AI_ERROR: %s" % _api_error(last_error))
 
 # --- База знаний (программы, цели обучения) и поиск по ней ---------------------
 # data/knowledge.json содержит проверенные фрагменты ТУП, загруженные с Adilet.
@@ -328,7 +380,7 @@ class H(BaseHTTPRequestHandler):
             self.api(m, path)
         except ValueError as e: self.out(400, {"error": str(e)})
         except RuntimeError as e:
-            self.out(503 if str(e) == "NO_KEY" else 502, {"error": str(e), "hint": "Set ANTHROPIC_API_KEY on the server" if str(e) == "NO_KEY" else ""})
+            self.out(503 if str(e) == "NO_KEY" else 502, {"error": str(e), "hint": "Set GEMINI_API_KEY on the server" if str(e) == "NO_KEY" else ""})
         except (BrokenPipeError, ConnectionResetError): pass
         except Exception as e:
             traceback.print_exc()
@@ -474,5 +526,5 @@ class H(BaseHTTPRequestHandler):
         self.out(200, o, "sid=%s; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000%s" % (t, "; Secure" if self.headers.get("x-forwarded-proto") == "https" else ""))
 if __name__ == "__main__":
     init(); port = int(os.environ.get("PORT", 8000))
-    print("AI Ustaz: http://localhost:%d | AI key: %s | DB: %s" % (port, "set" if KEY else "NOT SET (AI disabled)", "Postgres" if PG else "SQLite (ephemeral on Render)"))
+    print("AI Ustaz: http://localhost:%d | Gemini key: %s | DB: %s" % (port, "set" if KEY else "NOT SET (AI disabled)", "Postgres" if PG else "SQLite (ephemeral on Render)"))
     ThreadingHTTPServer(("0.0.0.0", port), H).serve_forever()

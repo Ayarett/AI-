@@ -31,7 +31,9 @@ try:
     a("schedule","PUT",{"start":"08:00","lessons":[{"subject":"Алгебра"}]})
     print("sched iso (teacher sees none):",b("schedule")[1]["lessons"],"student:",a("schedule")[1]["lessons"])
     print("student materials 403:",a("materials")[0]," teacher post:",b("materials","POST",{"kind":"Тест","title":"t","body":"b"})[0])
-    print("chat no key:",a("chat","POST",{"messages":[{"role":"user","content":"hi"}]})[0])
+    chat_code,chat_error=a("chat","POST",{"messages":[{"role":"user","content":"hi"}]})
+    print("chat no key:",chat_code,chat_error.get("hint"))
+    assert chat_code==503 and chat_error.get("hint")=="Set GEMINI_API_KEY on the server"
     a("results","POST",{"subject":"m","topic":"t","correct":3,"total":4,"details":[]});print("results",len(a("results")[1]),len(b("results")[1]))
     r=cl();s,o=r("register","POST",{"role":"student","name":"R","login":"rec","password":"secret1","grade":4,"study_lang":"kk"});code=o["recovery"]
     print("recover bad:",r("recover","POST",{"login":"rec","code":"WRONG","password":"newpass1"})[0],"ok:",r("recover","POST",{"login":"rec","code":code,"password":"newpass1"})[0],"old pw:",r("login","POST",{"login":"rec","password":"secret1"})[0],"new pw:",r("login","POST",{"login":"rec","password":"newpass1"})[0])

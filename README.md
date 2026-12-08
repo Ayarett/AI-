@@ -3,7 +3,7 @@
 
 ## Запуск локально
     pip install -r requirements.txt
-    export ANTHROPIC_API_KEY=...     # без ключа ИИ-функции вернут 503
+    export GEMINI_API_KEY=...        # без ключа ИИ-функции вернут 503
     python3 server.py                # http://localhost:8000
     python3 test.py                  # тесты API (вход, роли, изоляция данных)
     python3 test_ai.py               # тесты ИИ-части на поддельном сервере (ключ не нужен)
@@ -12,15 +12,26 @@
 ## Переменные окружения
 | Имя | Назначение |
 |---|---|
-| `ANTHROPIC_API_KEY` | ключ ИИ (только на сервере) |
+| `GEMINI_API_KEY` | ключ Google Gemini API (только на сервере) |
 | `DATABASE_URL` | строка подключения Postgres (Neon/Supabase). **Без неё данные на бесплатном Render стираются при перезапуске** |
-| `AI_MODEL_FAST` | модель для чата (по умолчанию `claude-haiku-5-5`: быстрее и дешевле) |
-| `AI_MODEL` | модель для диагностики, планов и материалов учителя (по умолчанию `claude-sonnet-5-5`) |
+| `AI_MODEL` | основная модель Gemini для диагностики, планов и материалов (по умолчанию `gemini-3.5-flash-lite`) |
+| `AI_MODEL_FAST` | модель чата (по умолчанию совпадает с `AI_MODEL`) |
+| `AI_FALLBACK_MODEL` | резервная модель при недоступности основной (по умолчанию `gemini-3.6-flash`) |
 | `PORT`, `DB_PATH`, `KB_PATH` | порт, файл SQLite, файл базы знаний |
+| `GEMINI_API_BASE_URL` | необязательный URL совместимого Gemini API endpoint; обычно не задаётся |
+
+По текущему официальному графику Google `gemini-2.5-flash` перенаправлен на
+`gemini-3.5-flash-lite`, а `gemini-2.0-flash` отключён с 1 июня 2026 года.
+Поэтому значения по умолчанию используют рабочую рекомендуемую пару
+`gemini-3.5-flash-lite` / `gemini-3.6-flash`. См. [статус моделей и график
+отключения](https://ai.google.dev/gemini-api/docs/deprecations).
+Google AI Studio API keys may have free-tier quotas; availability and limits
+depend on the account/region and can change. Over-quota responses try the
+configured fallback model.
 
 Для Render используйте Blueprint `render.yaml` (Python 3.12, `python server.py`,
 health check `/healthz`). Перед деплоем задайте `DATABASE_URL` внешней
-PostgreSQL-базы и `ANTHROPIC_API_KEY` в Render Environment; Blueprint намеренно
+PostgreSQL-базы и `GEMINI_API_KEY` в Render Environment; Blueprint намеренно
 не содержит секретов и не создаёт платную базу автоматически. Если `DATABASE_URL`
 не задан, приложение использует SQLite, который не является постоянным
 хранилищем на Render. Бесплатный web service может засыпать.
