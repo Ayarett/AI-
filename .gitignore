@@ -1,4 +1,4 @@
-node_modules/
+﻿node_modules/
 build/
 dist/
 coverage/
@@ -6,3 +6,12 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Python app runtime and local data
+.env
+.env.*
+__pycache__/
+*.py[cod]
+data/app.db
+data/app.db-*
+data/knowledge.json.tmp
